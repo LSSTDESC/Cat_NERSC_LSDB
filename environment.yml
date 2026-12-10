@@ -1,0 +1,27 @@
+# Environment for the gwhost galaxy-ranking tool.
+#   micromamba create -f environment.yml -p ./envs/gwhost
+#   micromamba run -p ./envs/gwhost pip install -e .
+#
+# numpy is held below 2.4 because conda-forge's ligo.skymap 2.5.3 still
+# imports numpy._core.umath._add_newdoc_ufunc, which 2.4 removed.
+name: gwhost
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - numpy<2.4
+  - scipy
+  - pandas
+  - pyarrow
+  - astropy
+  - astropy-healpix
+  - astroquery
+  - healpy
+  - mocpy
+  - ligo.skymap
+  - requests
+  - matplotlib
+  - pip
+  - pip:
+      - lsdb
+      - pyvo

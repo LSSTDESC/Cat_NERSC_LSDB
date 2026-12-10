@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gwhost"
+version = "0.1.0"
+description = "Rank galaxies as gravitational-wave host candidates from the 3D localization, using LSDB"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "astropy>=6.0",
+    "astropy-healpix>=1.0",
+    "astroquery>=0.4.7",
+    "ligo.skymap>=2.0",
+    "lsdb>=0.10",
+    "matplotlib>=3.7",
+    "mocpy>=0.13",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pyarrow",
+    "requests",
+    "scipy",
+]
+
+[project.optional-dependencies]
+tap = ["pyvo>=1.4"]
+test = ["pytest"]
+
+[project.scripts]
+gwhost = "gwhost.cli:main"
+
+[tool.setuptools]
+packages = ["gwhost"]
