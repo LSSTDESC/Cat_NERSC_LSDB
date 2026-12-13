@@ -186,8 +186,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="HOST",
         help=(
-            "VizieR mirror for the cone-search route "
-            f"(default: $GWHOST_VIZIER_SERVER, else {DEFAULT_VIZIER_SERVER})"
+            "VizieR mirror to try first for the cone-search route "
+            f"(default: $GWHOST_VIZIER_SERVER, else {DEFAULT_VIZIER_SERVER}); "
+            "if it is unreachable, every other known mirror is tried in turn"
         ),
     )
     cat.add_argument(

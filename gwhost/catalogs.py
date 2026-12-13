@@ -343,16 +343,99 @@ DEFAULT_XGB_CLASS = 4
 #: for good with ``GWHOST_VIZIER_SERVER``.
 DEFAULT_VIZIER_SERVER = "vizier.cfa.harvard.edu"
 
-#: Known mirrors, for the error message when the chosen one is unreachable.
+#: Every known mirror, in the order they are tried after the chosen one: the
+#: three that have been dependable first, then the rest of astroquery's list.
 VIZIER_MIRRORS = (
     "vizier.cfa.harvard.edu",
     "vizier.cds.unistra.fr",
     "vizier.idia.ac.za",
+    "vizier.nao.ac.jp",
+    "vizier.iucaa.in",
+    "vizier.china-vo.org",
 )
 
+#: Seconds a mirror gets to answer the reachability probe.
+VIZIER_PROBE_TIMEOUT = 20.0
+
+
 def vizier_server() -> str:
-    """The VizieR host to query, honouring ``GWHOST_VIZIER_SERVER``."""
-    return os.environ.get("GWHOST_VIZIER_SERVER") or DEFAULT_VIZIER_SERVER
+    """The VizieR host to query, honouring ``GWHOST_VIZIER_SERVER``.
+
+    The variable may name several hosts, comma-separated, in order of
+    preference; this returns the first.
+    """
+    return vizier_servers()[0]
+
+
+def vizier_servers(server: str | None = None) -> list[str]:
+    """Every mirror to try, in order.
+
+    ``server`` (or else ``GWHOST_VIZIER_SERVER``, which may list several
+    hosts comma-separated, or else `DEFAULT_VIZIER_SERVER`) comes first, then
+    the rest of `VIZIER_MIRRORS`, without repeats.
+    """
+    preferred = server or os.environ.get("GWHOST_VIZIER_SERVER") or DEFAULT_VIZIER_SERVER
+    hosts = [h.strip() for h in preferred.split(",") if h.strip()] or [DEFAULT_VIZIER_SERVER]
+    for host in (DEFAULT_VIZIER_SERVER, *VIZIER_MIRRORS):
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def probe_vizier(server: str, table: str, timeout: float = VIZIER_PROBE_TIMEOUT) -> str | None:
+    """Whether a mirror serves ``table``: None if it does, else why not.
+
+    Asks for one row of a tiny cone. A mirror counts as up only if it
+    answers with a VOTable: a mirror that is down often still answers, with
+    an HTML "page unavailable" and status 200 or 404, which astroquery would
+    otherwise report as a parse error or an empty result.
+    """
+    import requests
+
+    try:
+        response = requests.get(
+            f"https://{server}/viz-bin/votable",
+            params={"-source": table, "-out.max": 1, "-c": "0 +0", "-c.rd": 0.01},
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if response.status_code != 200:
+        return f"HTTP {response.status_code}"
+    if "<VOTABLE" not in response.text[:2000]:
+        return "answered, but not with a VOTable (likely a maintenance page)"
+    return None
+
+
+def reachable_vizier(
+    table: str, candidates: list[str], timeout: float = VIZIER_PROBE_TIMEOUT
+) -> str:
+    """The first of ``candidates`` that serves ``table``.
+
+    Raises
+    ------
+    ConnectionError
+        When none does, naming every mirror tried and why it failed.
+    """
+    failures = []
+    for host in candidates:
+        why = probe_vizier(host, table, timeout=timeout)
+        if why is None:
+            if failures:
+                log.warning(
+                    "VizieR mirror%s %s unavailable; using %s",
+                    "s" if len(failures) > 1 else "",
+                    ", ".join(h for h, _ in failures),
+                    host,
+                )
+            return host
+        log.warning("VizieR mirror %s is unavailable: %s", host, why)
+        failures.append((host, why))
+    raise ConnectionError(
+        "No VizieR mirror is reachable: "
+        + "; ".join(f"{h} ({why})" for h, why in failures)
+        + ". Try again later, or use a HATS copy of the catalogue (--hats-path)."
+    )
 
 
 
@@ -479,8 +562,13 @@ def query_vizier_region(
     server: str | None = None,
     mag_limits: dict[str, float] | None = None,
     xgb_min: float | None = None,
+    failover: bool = True,
 ) -> pd.DataFrame:
     """Pull every ``spec`` row inside ``moc`` (and ``dist_range``) from VizieR.
+
+    ``server`` is the mirror to try first (default: `vizier_server`). With
+    ``failover``, every other mirror in `VIZIER_MIRRORS` is tried in turn
+    when it is unreachable, whether before the run or part-way through it.
 
     ``mag_limits`` maps band to a faint limit, keeping sources brighter than
     it.  The cut is pushed into the VizieR query rather than applied on the
@@ -532,8 +620,15 @@ def query_vizier_region(
     # astroquery freezes ``vizier_server=conf.server`` as a default argument
     # when it is imported, so the mirror has to be passed per instance --
     # setting astroquery's own conf afterwards has no effect.
-    server = server or vizier_server()
-    log.info("Querying VizieR at %s", server)
+    #
+    # The chosen mirror is tried first, then every other one: each is probed
+    # before use, and one that fails part-way through a run is swapped for
+    # the next that answers, the failed batch re-asked there.
+    candidates = vizier_servers(server)
+    if not failover:
+        candidates = candidates[:1]
+    active = [reachable_vizier(spec.vizier_table, candidates)]
+    log.info("Querying VizieR at %s", active[0])
 
     def make_vizier():
         return Vizier(
@@ -542,8 +637,25 @@ def query_vizier_region(
             timeout=timeout,
             row_limit=row_limit,
             column_filters=dict(column_filters),
-            vizier_server=server,
+            vizier_server=active[0],
         )
+
+    def ask(coords):
+        """One cone-search request, moving to another mirror if this one
+        fails (which re-raises when there is no other)."""
+        while True:
+            try:
+                return list(make_vizier().query_region(coords, radius=radius_deg * u.deg))
+            except _MIRROR_ERRORS as exc:
+                failed = active[0]
+                i = candidates.index(failed)
+                remaining = candidates[i + 1 :] + candidates[:i]
+                log.warning("VizieR mirror %s failed mid-run (%s: %s)", failed, type(exc).__name__, exc)
+                if not remaining:
+                    raise
+                active[0] = reachable_vizier(spec.vizier_table, remaining)
+                candidates.remove(failed)
+                log.info("Continuing at %s", active[0])
 
     # Shrunk in place the first time VizieR refuses a batch, so the rest of
     # the run goes straight to a size that works instead of rediscovering the
@@ -563,7 +675,7 @@ def query_vizier_region(
         to be genuinely empty.
         """
         coords = SkyCoord(batch_ra * u.deg, batch_dec * u.deg)
-        tables = list(make_vizier().query_region(coords, radius=radius_deg * u.deg))
+        tables = ask(coords)
         if tables or len(batch_ra) == 1:
             return tables
         mid = len(batch_ra) // 2
@@ -643,6 +755,23 @@ def query_vizier_region(
     if cache_path is not None:
         df.to_parquet(cache_path, index=False)
     return df
+
+
+def _mirror_errors() -> tuple[type[BaseException], ...]:
+    """Exceptions that mean "this mirror is failing", not "bad query"."""
+    import requests
+
+    errors: list[type[BaseException]] = [requests.RequestException, ConnectionError, TimeoutError]
+    try:
+        from astroquery.exceptions import RemoteServiceError, TableParseError
+
+        errors += [RemoteServiceError, TableParseError]
+    except ImportError:  # pragma: no cover - astroquery always has them
+        pass
+    return tuple(errors)
+
+
+_MIRROR_ERRORS = _mirror_errors()
 
 
 # ----------------------------------------------------------------- LSDB entry

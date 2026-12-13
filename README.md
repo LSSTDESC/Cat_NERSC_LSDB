@@ -473,6 +473,17 @@ export GWHOST_VIZIER_SERVER=vizier.cds.unistra.fr
 Known live mirrors: `vizier.cfa.harvard.edu`, `vizier.cds.unistra.fr`,
 `vizier.idia.ac.za`.
 
+*Failover.* The chosen mirror is only the first one tried. Before querying,
+gwhost asks it for one row of the catalogue, and moves on to the next known
+mirror if it does not answer with a VOTable: a timeout, an HTTP error, or a
+"page unavailable" served with status 200 all count as down. The order is the
+chosen mirror, then CfA, Strasbourg, IDIA, NAO, IUCAA and China-VO. A mirror
+that fails part-way through a run is replaced the same way, and the failed
+batch is asked again at the new one. `GWHOST_VIZIER_SERVER` may list several
+hosts, comma-separated, to set your own order. Only when none answers does the
+run stop, with an error naming every mirror and why it failed.
+`query_vizier_region(..., failover=False)` sticks to the one mirror.
+
 This covers the cone-search route only. `import-catalog` uses TAP, and only
 Strasbourg runs a TAP service, so it cannot be pointed at a mirror.
 
